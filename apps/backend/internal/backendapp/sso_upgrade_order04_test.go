@@ -354,7 +354,12 @@ func compareSSOOrder04Snapshots(
 	if err := compareSSOVersionMarker(current, currentRevision); err != nil {
 		return fmt.Errorf("current marker: %w", err)
 	}
-	if err := compareSSOTableSet(expected.Tables, current.Tables, ssoOrder04AddedTables); err != nil {
+	environmentTables, err := ssoEnvironmentSetupTableAdditions(expected, current)
+	if err != nil {
+		return err
+	}
+	addedTables := mergeSSOTableSets(ssoOrder04AddedTables, environmentTables)
+	if err := compareSSOTableSet(expected.Tables, current.Tables, addedTables); err != nil {
 		return fmt.Errorf("added table set: %w", err)
 	}
 	for _, marker := range []string{"auth_sso_schema_version", "sso_unit_grant_schema_version"} {
@@ -371,6 +376,9 @@ func compareSSOOrder04Snapshots(
 			return fmt.Errorf("table %s was removed", name)
 		}
 		additions := ssoOrder04AddedColumns[name]
+		if environmentSetupTokenColumnAdded(expectedTable, actual) {
+			additions = ssoEnvironmentSetupTokenColumns
+		}
 		if err := compareSSOTableWithAdditionsIgnoringSchemaMarkers(name, expectedTable, actual, additions); err != nil {
 			return err
 		}
@@ -431,6 +439,19 @@ func testSSOOrder04Comparator(t *testing.T) {
 		mutated := ssoOrder04CandidateFixture(control, "candidate")
 		delete(mutated.Tables, "org_deletions")
 		require.ErrorContains(t, compareSSOOrder04Snapshots(control, mutated, ssoUpgradeOrder04ControlRevision, "candidate", nil), "added table set changed")
+	})
+	t.Run("environment setup tables are allowed only as a complete empty set", func(t *testing.T) {
+		mutated := ssoOrder04CandidateFixture(control, "candidate")
+		for _, name := range ssoEnvironmentSetupTableNames {
+			mutated.Tables[name] = ssoTableData{}
+		}
+		require.NoError(t, compareSSOOrder04Snapshots(control, mutated, ssoUpgradeOrder04ControlRevision, "candidate", nil))
+
+		delete(mutated.Tables, ssoEnvironmentSetupTableNames[0])
+		require.ErrorContains(t, compareSSOOrder04Snapshots(control, mutated, ssoUpgradeOrder04ControlRevision, "candidate", nil), "is missing")
+
+		mutated.Tables[ssoEnvironmentSetupTableNames[0]] = ssoTableData{Rows: [][]ssoCellValue{{{Kind: "string", Value: "unexpected"}}}}
+		require.ErrorContains(t, compareSSOOrder04Snapshots(control, mutated, ssoUpgradeOrder04ControlRevision, "candidate", nil), "must be empty")
 	})
 	t.Run("unexpected-column", func(t *testing.T) {
 		mutated := ssoOrder04CandidateFixture(control, "candidate")
